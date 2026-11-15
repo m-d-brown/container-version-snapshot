@@ -236,3 +236,34 @@ func TestIsPipe(t *testing.T) {
 		t.Error("isPipe(regular file) = false, want true for a redirect")
 	}
 }
+
+func TestReadAnswer(t *testing.T) {
+	tests := []struct {
+		name      string
+		input     string
+		want      bool
+		wantAsked int
+	}{
+		{name: "y approves", input: "y\n", want: true, wantAsked: 1},
+		{name: "yes approves, any case", input: " YES \n", want: true, wantAsked: 1},
+		{name: "n refuses", input: "n\n", want: false, wantAsked: 1},
+		{name: "no refuses", input: "No\n", want: false, wantAsked: 1},
+		// A stray Enter is not an answer: it must ask again, not cancel.
+		{name: "empty line asks again", input: "\n\ny\n", want: true, wantAsked: 3},
+		{name: "unrecognised line asks again", input: "maybe\nn\n", want: false, wantAsked: 2},
+		// With nothing left to read there is no one to ask, so refuse.
+		{name: "end of input refuses", input: "", want: false, wantAsked: 1},
+		{name: "end of input after empty lines refuses", input: "\n\n", want: false, wantAsked: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out strings.Builder
+			if got := readAnswer(strings.NewReader(tt.input), &out); got != tt.want {
+				t.Errorf("readAnswer(%q) = %v, want %v", tt.input, got, tt.want)
+			}
+			if asked := strings.Count(out.String(), ": "); asked != tt.wantAsked {
+				t.Errorf("asked %d times, want %d; output %q", asked, tt.wantAsked, out.String())
+			}
+		})
+	}
+}

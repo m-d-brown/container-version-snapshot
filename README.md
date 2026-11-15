@@ -327,6 +327,9 @@ was proven to have skipped its reboot; `1` otherwise.
 > **Note:** when specs are piped in, stdin is spent, so the confirmation prompt
 > is read from `/dev/tty`. In a script or any context without a terminal, pass
 > `--yes`.
+>
+> The prompt has no default answer: it repeats until it reads `y` or `n`, so a
+> stray Enter neither approves nor cancels the run.
 
 **Example Output:**
 

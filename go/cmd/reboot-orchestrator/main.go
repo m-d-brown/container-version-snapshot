@@ -304,12 +304,26 @@ func confirm(stdinConsumed bool, out io.Writer) (bool, error) {
 		source = tty
 	}
 
-	_, _ = fmt.Fprint(out, "\nProceed with tiered orchestration? [y/N]: ")
+	return readAnswer(source, out), nil
+}
+
+// readAnswer prompts until it reads an explicit yes or no. There is no default:
+// an empty or unrecognised line asks again rather than counting as a refusal,
+// so a stray Enter cannot silently cancel the run. Running out of input is the
+// one implicit refusal, since nothing further can be asked.
+func readAnswer(source io.Reader, out io.Writer) bool {
+	_, _ = fmt.Fprint(out, "\nProceed with tiered orchestration? [y/n]: ")
 	scanner := bufio.NewScanner(source)
-	if !scanner.Scan() {
-		return false, nil
+	for scanner.Scan() {
+		switch strings.ToLower(strings.TrimSpace(scanner.Text())) {
+		case "y", "yes":
+			return true
+		case "n", "no":
+			return false
+		}
+		_, _ = fmt.Fprint(out, "Please answer y or n: ")
 	}
-	return strings.EqualFold(strings.TrimSpace(scanner.Text()), "y"), nil
+	return false
 }
 
 // reportUnprobed warns about hosts that could not be checked. They are excluded
