@@ -48,8 +48,10 @@ type fakeRunner struct {
 	// respond returns the stdout and error for a command. A nil respond
 	// succeeds silently, which suits commands whose output is never read.
 	respond func(c call) (string, error)
-	// startErr is returned by every Start call when set.
+	// startErr is returned immediately by every Start call when set.
 	startErr error
+	// startWaitErr is sent on the channel returned by Start when set.
+	startWaitErr error
 	// onStart, when set, runs for each dispatched command, letting a test
 	// model the effect a fire-and-forget command has on its host.
 	onStart func(c call)
@@ -72,16 +74,27 @@ func (f *fakeRunner) Run(ctx context.Context, stdin, name string, args ...string
 }
 
 // Start records a dispatched command and applies its modelled effect.
-func (f *fakeRunner) Start(name string, args ...string) error {
+func (f *fakeRunner) Start(ctx context.Context, name string, args ...string) (<-chan error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c := call{name: name, args: args, started: true}
 	f.mu.Lock()
 	f.calls = append(f.calls, c)
-	onStart, startErr := f.onStart, f.startErr
+	onStart, startErr, startWaitErr := f.onStart, f.startErr, f.startWaitErr
 	f.mu.Unlock()
-	if onStart != nil && startErr == nil {
+	if startErr != nil {
+		return nil, startErr
+	}
+	if onStart != nil {
 		onStart(c)
 	}
-	return startErr
+	done := make(chan error, 1)
+	if startWaitErr != nil {
+		done <- startWaitErr
+	}
+	close(done)
+	return done, nil
 }
 
 // lines returns every recorded command as a shell line.

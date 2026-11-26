@@ -69,17 +69,19 @@ graph TD
 A host spec is a host name followed by optional comma-separated `key=value`
 fields, given as a command line argument or a line on standard input:
 
-| Field      | Meaning                                                           |
-| ---------- | ----------------------------------------------------------------- |
-| `addr`     | Address to ping and SSH to; defaults to the host name             |
-| `user`     | SSH login user; defaults to the `--user` flag                     |
-| `ssh-arg`  | Extra `ssh` argument; repeatable                                  |
-| `after`    | Host that must be back online first; repeatable                   |
-| `runs-on`  | Host this one is hosted by, whose reboot restarts it; at most one |
-| `not-with` | Host this one must never share a tier with; repeatable            |
-| `ready`    | Command proving this host is back; defaults to `true`             |
+| Field      | Meaning                                                             |
+| ---------- | ------------------------------------------------------------------- |
+| `addr`     | Address to ping and SSH to; defaults to the host name               |
+| `user`     | SSH login user; defaults to the `--user` flag                       |
+| `ssh-arg`  | Extra `ssh` argument; repeatable                                    |
+| `after`    | Host that must be back online first; repeatable                     |
+| `runs-on`  | Host this one is hosted by, whose reboot restarts it; at most one   |
+| `not-with` | Host this one must never share a tier with; repeatable              |
+| `ready`    | Command proving this host is back; defaults to `true`               |
+| `reboot`   | Command restarting this host; defaults to `sudo reboot \|\| reboot` |
 
-The last four are the relationship model, set out in section 2.
+`after`, `runs-on`, `not-with`, and `ready` form the relationship model, set out
+in section 2.
 
 Specs are parsed as CSV records, so a value containing the delimiter is written
 as a quoted field (`web1,"ssh-arg=-oCiphers=aes128-ctr,aes256-ctr"`) rather than
@@ -162,9 +164,9 @@ before these existed.
 
 `ansible-inventory-reboot-hosts` converts an Ansible YAML inventory into host
 specs on stdout, reading `ip_addr`/`ansible_host`, `ansible_user`,
-`ansible_ssh_common_args`, `depends_on`, `runs_on`, `not_with` and `ready`.
-Groups nest through `children`, and a host in several groups accumulates
-variables from all of them.
+`ansible_ssh_common_args`, `depends_on`, `runs_on`, `not_with`, `ready`, and
+`reboot`. Groups nest through `children`, and a host in several groups
+accumulates variables from all of them.
 
 The two ends describe the same fact from opposite directions, and the converter
 is the hinge. An inventory states what is true of the host a line is written on:
@@ -240,8 +242,11 @@ the reason `ssh-arg` values are literal `ssh` arguments.
 - **SSH Target Formulation**: Connections are formatted as `[user]@[addr]` from
   the host's own fields, falling back to the fleet-wide `--user`.
 - **Parallel Reboots**: Reboots in each tier are dispatched concurrently in the
-  background running `sudo reboot || reboot`, to prevent connection drops from
-  blocking the orchestrator.
+  background running `reboot` (defaulting to `sudo reboot || reboot`), to
+  prevent connection drops from blocking the orchestrator. Background watchers
+  capture `stderr` and surface unexpected command failures (non-zero exits other
+  than OpenSSH's expected `255` connection-closed status) immediately instead of
+  failing silently until the drop wait expires.
 
 ### 6. Reboot Monitoring
 
@@ -278,13 +283,18 @@ and back inside a single fixed wait.
 - **Sample timing.** A sweep is stamped with the instant it began rather than
   each probe reading the clock as it finishes, so a tier that went down together
   is recorded as having gone down together.
-- **The drop wait.** `--drop-wait` is how long the monitor keeps watching for a
-  host to stop answering. It bounds the waiting only: a drop is recorded
-  whenever it is seen, early or late. What running out settles is the other
-  direction, where there is nothing to see — a host that answered every probe
-  for the whole drop wait is taken to have stayed up, and the run stops waiting
-  for a drop that is not coming. One drop wait covers the tier, not one per
-  host, and it replaces the fixed delay every tier used to pay.
+- **The drop wait.** `--drop-wait` (default `1m`) is how long the monitor keeps
+  watching for a host to stop answering. It bounds the waiting only: a drop is
+  recorded whenever it is seen, early or late. What running out settles is the
+  other direction, where there is nothing to see — a host that answered every
+  probe for the whole drop wait is taken to have stayed up, and the run stops
+  waiting for a drop that is not coming. When `--drop-wait` expires for a
+  targeted host that still answers ICMP, the monitor checks SSH/readiness once
+  before settling: a slow-shutting host whose `sshd` has already exited while
+  its kernel still answers ping is treated as going down so the tier waits for
+  its full cycle rather than settling mid-shutdown. One drop wait covers the
+  tier, not one per host, and it replaces the fixed delay every tier used to
+  pay.
 - **When the drop wait starts.** Sampling starts before anything goes down, but
   the drop wait does not start with it: it starts once the tier's commands are
   away. A drop wait started at the first sample would run out while the run was
@@ -309,9 +319,11 @@ Reachability alone is a necessary but insufficient signal, so each tier is also
 bracketed by a boot identity probe read from the host itself.
 
 - **Markers**: `/proc/sys/kernel/random/boot_id` is authoritative because the
-  kernel regenerates it on every boot. `/proc/uptime` is the fallback for hosts
-  that expose no boot ID (busybox-based firmware, network appliances). Both are
-  read in a single POSIX-shell command over SSH.
+  Linux kernel regenerates it on every boot. `/proc/uptime` is the fallback for
+  minimal Linux/BusyBox hosts that expose no boot ID, and FreeBSD/macOS hosts
+  report `sysctl kern.boottime` paired with remote `date +now=%s` to compute
+  uptime on the target's own clock. All markers are read in a single `sh -c`
+  command over SSH so `csh`-based BSD login shells execute cleanly.
 - **Baseline timing**: The pre-reboot probe runs at the top of the tier, before
   any host is told to reboot, so the reboot cannot race the probe.
 - **Comparison**: A changed boot ID confirms the reboot. Without a boot ID, an
@@ -322,8 +334,10 @@ bracketed by a boot identity probe read from the host itself.
   host rather than seen from outside. Where they cannot settle the question, the
   observed cycle does: a host seen to go down and come back is confirmed, and
   one that answered every probe for the whole drop wait is reported as never
-  having rebooted. This is what makes appliances and switches — which expose
-  neither marker — verifiable at all.
+  having rebooted — except when a pre-reboot baseline succeeded and the
+  post-reboot SSH probe failed (`after == nil`), which contradicts staying up
+  and stays `unverified` (`StatusUnknown`). This is what makes appliances and
+  switches — which expose neither marker — verifiable at all.
 - **Carried reboots**: A host declared to run on a member of the tier, and
   targeted by a later tier, is bracketed by the same two readings — the first
   taken before its parent goes down, since afterwards the evidence has already
@@ -507,9 +521,6 @@ these existed.
 - **A host that hangs on power off stalls its parent.** Nothing here cuts the
   power of a guest that halts and never finishes shutting down, so the
   hypervisor beneath it waits out its own shutdown timeout.
-- **`ping -W` assumes iputils semantics**, where the flag is a timeout in whole
-  seconds. On BSD and macOS the same flag means milliseconds, so a run driven
-  from those platforms polls faster than configured.
 - **A readiness command that never passes waits forever.** There is no readiness
   timeout: a host that dropped and came back on ping but never satisfies its
   `ready` command is waited on until the operator interrupts the run. This is

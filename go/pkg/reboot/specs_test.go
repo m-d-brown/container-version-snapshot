@@ -341,7 +341,7 @@ func TestBuildPlanDeduplicatesRepeatedTarget(t *testing.T) {
 
 func TestParseSpecRelations(t *testing.T) {
 	got, err := ParseSpec("vm-a,addr=10.0.0.21,runs-on=hv1,after=dns1,after=dns2," +
-		"not-with=vm-b,ready=systemctl is-active nginx")
+		"not-with=vm-b,ready=systemctl is-active nginx,reboot=doas shutdown -r now")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,6 +352,7 @@ func TestParseSpecRelations(t *testing.T) {
 		After:   []string{"dns1", "dns2"},
 		NotWith: []string{"vm-b"},
 		Ready:   "systemctl is-active nginx",
+		Reboot:  "doas shutdown -r now",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ParseSpec() = %+v, want %+v", got, want)
@@ -359,9 +360,9 @@ func TestParseSpecRelations(t *testing.T) {
 }
 
 func TestParseSpecRejectsRepeatedSingletons(t *testing.T) {
-	// A host is in one place at a time, and one readiness command keeps the
-	// question of how several would combine from ever arising: an operator
-	// wanting two tests writes them joined with &&.
+	// A host is in one place at a time, and one readiness or reboot command
+	// keeps the question of how several would combine from ever arising: an
+	// operator wanting two readiness tests writes them joined with &&.
 	tests := []struct {
 		name string
 		spec string
@@ -376,6 +377,11 @@ func TestParseSpecRejectsRepeatedSingletons(t *testing.T) {
 			name: "two readiness commands",
 			spec: "dns1,ready=true,ready=false",
 			want: "joining tests with &&",
+		},
+		{
+			name: "two reboot commands",
+			spec: "fw1,reboot=sudo reboot,reboot=doas reboot",
+			want: "write one command",
 		},
 	}
 	for _, tt := range tests {
@@ -408,6 +414,7 @@ func TestFormatSpecRoundTripsRelations(t *testing.T) {
 			After:   []string{"dns1"},
 			NotWith: []string{"vm-b"},
 			Ready:   "systemctl is-active named,nsd",
+			Reboot:  "sudo /usr/local/etc/rc.reboot",
 		},
 	}
 	for _, want := range hosts {

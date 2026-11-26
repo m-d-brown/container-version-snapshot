@@ -290,7 +290,7 @@ func TestRunWaitsForUntargetedDependents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := runner.countMatching("ping -c 1 -W 1 10.0.0.21"); got == 0 {
+	if got := runner.countMatching(FormatCommand("ping", pingArgs("10.0.0.21", time.Second)...)); got == 0 {
 		t.Error("vm-a was never pinged, want the untargeted dependent waited for")
 	}
 	if got := rebootedDestinations(runner); len(got) != 1 || got[0] != "10.0.0.5" {
@@ -787,7 +787,7 @@ func TestRunLeavesUntargetedGuestsUnprobed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := runner.countMatching("ping -c 1 -W 1 10.0.0.21"); got == 0 {
+	if got := runner.countMatching(FormatCommand("ping", pingArgs("10.0.0.21", time.Second)...)); got == 0 {
 		t.Error("the guest was never pinged, want it waited for")
 	}
 	if got := runner.countMatching("boot_id"); got != 2 {
@@ -849,5 +849,80 @@ func TestRunWaitsForTheReadinessCommandBeforeTheNextTier(t *testing.T) {
 	// The host that declared nothing is still checked with a bare login.
 	if got := runner.countMatching("10.0.0.30 true"); got == 0 {
 		t.Error("web1 was never probed with the default login test")
+	}
+}
+
+func TestRunConfirmsSlowBSDShutdownExceedingDropWait(t *testing.T) {
+	// Simulates a FreeBSD firewall exposing kern.boottime whose shutdown stops
+	// sshd while ICMP continues answering past DropWait before the kernel
+	// finally drops and reboots.
+	var (
+		mu        sync.Mutex
+		rebooted  bool
+		stopping  int
+		downPings int
+	)
+
+	runner := &fakeRunner{
+		respond: func(c call) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			if c.name == "ping" {
+				if stopping > 0 {
+					stopping--
+					return "", nil
+				}
+				if downPings > 0 {
+					downPings--
+					return "", errPingFailed
+				}
+				return "", nil
+			}
+			if stopping > 0 || downPings > 0 {
+				return "", errSSHFailed
+			}
+			if c.remote() == bootProbeCommand {
+				if rebooted {
+					return "kern.boottime: { sec = 4606, usec = 0 } Thu Jan  1 01:16:46 1970\nnow=4610\n", nil
+				}
+				return "kern.boottime: { sec = 1000, usec = 0 } Thu Jan  1 00:16:40 1970\nnow=4600\n", nil
+			}
+			return "", nil
+		},
+		onStart: func(c call) {
+			mu.Lock()
+			defer mu.Unlock()
+			if c.remote() == "sudo /usr/local/etc/rc.reboot" {
+				rebooted = true
+				// Answer 5 pings after DropWait starts before actually going down
+				// for 2 samples, ensuring DropWait (2s) expires mid-teardown.
+				stopping = 5
+				downPings = 2
+			}
+		},
+	}
+
+	cfg := testConfig()
+	cfg.DropWait = 2 * time.Second
+	var out bytes.Buffer
+	orch := &Orchestrator{Config: cfg, Runner: runner, Clock: newFakeClock(), Out: &out}
+	plan := newPlan(t, []string{"fw1,addr=10.0.0.1,reboot=sudo /usr/local/etc/rc.reboot"})
+
+	result, err := orch.Run(context.Background(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.NotRebooted()) != 0 {
+		t.Fatalf("NotRebooted() = %+v, want none", result.NotRebooted())
+	}
+	if len(result.Verifications) != 1 || result.Verifications[0].Status != StatusConfirmed {
+		t.Fatalf("Verifications = %+v, want confirmed reboot", result.Verifications)
+	}
+	if !strings.Contains(result.Verifications[0].Detail, "uptime reset") {
+		t.Errorf("Detail = %q, want uptime reset from kern.boottime", result.Verifications[0].Detail)
+	}
+	if !strings.Contains(out.String(), "fw1: [down] stopped accepting SSH") {
+		t.Errorf("output = %q, want slow-shutdown SSH drop logged", out.String())
 	}
 }

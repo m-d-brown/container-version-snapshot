@@ -171,19 +171,23 @@ pair and wins: `--user` supplies the login user only for hosts whose spec has no
 
 **Host spec fields** (written inside a `HOST_SPEC`, no dashes):
 
-| Field      | Meaning                                                                 |
-| ---------- | ----------------------------------------------------------------------- |
-| `addr`     | Address to ping and SSH to (default: the host name)                     |
-| `user`     | SSH login user (default: `--user`)                                      |
-| `ssh-arg`  | Extra `ssh` argument; repeatable                                        |
-| `after`    | Reboot this host only once the named host is back online; repeatable    |
-| `runs-on`  | The host this one is hosted by, whose reboot restarts it; at most one   |
-| `not-with` | Never reboot this host in the same tier as the named one; repeatable    |
-| `ready`    | Command proving this host is back, run on it over SSH (default: `true`) |
+| Field      | Meaning                                                                    |
+| ---------- | -------------------------------------------------------------------------- |
+| `addr`     | Address to ping and SSH to (default: the host name)                        |
+| `user`     | SSH login user (default: `--user`)                                         |
+| `ssh-arg`  | Extra `ssh` argument; repeatable                                           |
+| `after`    | Reboot this host only once the named host is back online; repeatable       |
+| `runs-on`  | The host this one is hosted by, whose reboot restarts it; at most one      |
+| `not-with` | Never reboot this host in the same tier as the named one; repeatable       |
+| `ready`    | Command proving this host is back, run on it over SSH (default: `true`)    |
+| `reboot`   | Command executed over SSH to restart this host (`sudo reboot \|\| reboot`) |
 
-The last four are the [relationships](#relationships), and they say four
-different things. `runs-on`, `not-with` and `ready` may be omitted entirely; a
-fleet that uses only `after` behaves exactly as it did before they existed.
+`after`, `runs-on`, `not-with` and `ready` are the
+[relationships](#relationships), and they say four different things. `runs-on`,
+`not-with`, `ready` and `reboot` may be omitted entirely; a fleet that uses only
+`after` behaves exactly as it did before they existed. Use `reboot=COMMAND` for
+hosts that require `doas` or a platform-specific shutdown script (for example
+`sudo /usr/local/etc/rc.reboot` or `doas shutdown -r now`).
 
 Describing a small fleet entirely on the command line:
 
@@ -316,7 +320,7 @@ ansible-inventory-reboot-hosts -i inventory.yml | reboot-orchestrator --all --if
 | `--yes`, `-y`              | `false` | Bypass the interactive confirmation prompt                        |
 | `--if-needed`              | `false` | Reboot only the targeted hosts with a pending reboot              |
 | `--ping-timeout`           | `1s`    | Timeout for a single ping query                                   |
-| `--drop-wait`              | `15s`   | How long to wait for a host to drop before giving up on seeing it |
+| `--drop-wait`              | `1m0s`  | How long to wait for a host to drop before giving up on seeing it |
 | `--sample-interval`        | `1s`    | How often to probe each host while it reboots                     |
 | `--probe-timeout`          | `15s`   | Timeout for each SSH boot state probe                             |
 | `--skip-boot-verification` | `false` | Skip the SSH check that proves hosts rebooted                     |
@@ -340,9 +344,9 @@ The following hosts will be rebooted (parents first, nested dependents last):
 
 === Executing Tier: 1 ===
 Recording pre-reboot boot state...
-  hypervisor-1: $ ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new root@10.0.0.5 'printf "boot_id=%s\n" "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; printf "uptime=%s\n" "$(cut -d" " -f1 /proc/uptime 2>/dev/null)"'
+  hypervisor-1: $ ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new root@10.0.0.5 'sh -c "grep ^ /proc/sys/kernel/random/boot_id /proc/uptime 2>/dev/null; sysctl kern.boottime 2>/dev/null; date +now=%s 2>/dev/null; true"'
 Recording boot state of the hosts this tier will carry down...
-  vm-a: $ ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new admin@10.0.0.21 'printf "boot_id=%s\n" "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; printf "uptime=%s\n" "$(cut -d" " -f1 /proc/uptime 2>/dev/null)"'
+  vm-a: $ ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new admin@10.0.0.21 'sh -c "grep ^ /proc/sys/kernel/random/boot_id /proc/uptime 2>/dev/null; sysctl kern.boottime 2>/dev/null; date +now=%s 2>/dev/null; true"'
 Watching hypervisor-1, vm-a for the reboot (sampling every 1s)...
   hypervisor-1: $ ping -c 1 -W 1 10.0.0.5
   vm-a: $ ping -c 1 -W 1 10.0.0.21
@@ -355,10 +359,10 @@ hypervisor-1: [back] is back at 09:15:02, after 55s down
 vm-a: [ping] answers ping again at 09:15:21; waiting for SSH
 vm-a: [back] is back at 09:15:29, after 1m 22s down
 Checking the hosts this tier carried down...
-  vm-a: $ ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new admin@10.0.0.21 'printf "boot_id=%s\n" "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; printf "uptime=%s\n" "$(cut -d" " -f1 /proc/uptime 2>/dev/null)"'
+  vm-a: $ ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new admin@10.0.0.21 'sh -c "grep ^ /proc/sys/kernel/random/boot_id /proc/uptime 2>/dev/null; sysctl kern.boottime 2>/dev/null; date +now=%s 2>/dev/null; true"'
   vm-a: [✓] rebooted with hypervisor-1: boot_id changed (44e1c0d3-8f2b-4a67-b1c9-0d5e6f708192 -> b83a5c17-6d4e-4029-9c3b-5f1a2e8d47c0)
 Verifying boot state changed...
-  hypervisor-1: $ ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new root@10.0.0.5 'printf "boot_id=%s\n" "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; printf "uptime=%s\n" "$(cut -d" " -f1 /proc/uptime 2>/dev/null)"'
+  hypervisor-1: $ ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new root@10.0.0.5 'sh -c "grep ^ /proc/sys/kernel/random/boot_id /proc/uptime 2>/dev/null; sysctl kern.boottime 2>/dev/null; date +now=%s 2>/dev/null; true"'
   hypervisor-1: [✓] rebooted: boot_id changed (9c2f1a44-3b7e-4d51-9f0a-1b2c3d4e5f60 -> 1d7b9e02-5a3c-4f18-8e6d-7a9b0c1d2e3f)
 
 === Executing Tier: 2 ===
@@ -418,6 +422,7 @@ write by hand.
 | `runs_on`                   | `runs-on`                                |
 | `not_with`                  | one `not-with` per entry                 |
 | `ready`                     | `ready`                                  |
+| `reboot`                    | `reboot`                                 |
 
 Groups nest arbitrarily deep through `children`, and a host appearing in several
 groups accumulates the variables from all of them. Every host a relationship

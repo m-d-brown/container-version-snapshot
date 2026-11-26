@@ -18,6 +18,7 @@ const (
 	keyRunsOn  = "runs-on"
 	keyNotWith = "not-with"
 	keyReady   = "ready"
+	keyReboot  = "reboot"
 )
 
 // ParseSpec parses one host spec.
@@ -32,20 +33,22 @@ const (
 // The connection fields are addr, user and ssh-arg. The rest say how the host
 // relates to the fleet, and each says a different thing:
 //
-//	after=HOST     do not reboot this host until HOST is back. An ordering and
-//	               nothing more; it makes no claim that HOST's reboot affects
-//	               this host. Repeatable.
-//	runs-on=HOST   this host is hosted by HOST, so rebooting HOST restarts it.
-//	               Implies after=HOST, and adds the claim that after refuses to
-//	               make. Given at most once: a host is in one place at a time.
-//	not-with=HOST  never reboot this host in the same tier as HOST. Symmetric
-//	               and unordered — either may go first. Repeatable.
-//	ready=COMMAND  this host counts as back only once COMMAND succeeds on it
-//	               over SSH. Defaults to true, meaning a completed login.
+//	after=HOST      do not reboot this host until HOST is back. An ordering and
+//	                nothing more; it makes no claim that HOST's reboot affects
+//	                this host. Repeatable.
+//	runs-on=HOST    this host is hosted by HOST, so rebooting HOST restarts it.
+//	                Implies after=HOST, and adds the claim that after refuses to
+//	                make. Given at most once: a host is in one place at a time.
+//	not-with=HOST   never reboot this host in the same tier as HOST. Symmetric
+//	                and unordered — either may go first. Repeatable.
+//	ready=COMMAND   this host counts as back only once COMMAND succeeds on it
+//	                over SSH. Defaults to true, meaning a completed login.
+//	reboot=COMMAND  command executed over SSH to restart this host. Defaults to
+//	                "sudo reboot || reboot".
 //
-// The after, ssh-arg and not-with keys may repeat; runs-on and ready may not.
-// A spec is a CSV record, so a value containing a comma is written as a quoted
-// field, which is also how a readiness command carrying one is written:
+// The after, ssh-arg and not-with keys may repeat; runs-on, ready and reboot
+// may not. A spec is a CSV record, so a value containing a comma is written as
+// a quoted field, which is also how a readiness command carrying one is written:
 //
 //	web1,"ssh-arg=-oCiphers=aes128-ctr,aes256-ctr"
 //	dns1,"ready=systemctl is-active named,nsd"
@@ -113,6 +116,13 @@ func hostFromFields(fields []string) (Host, error) {
 					host.Name)
 			}
 			host.Ready = value
+		case keyReboot:
+			if host.Reboot != "" {
+				return Host{}, fmt.Errorf(
+					"host %q: reboot is given more than once; write one command",
+					host.Name)
+			}
+			host.Reboot = value
 		default:
 			return Host{}, fmt.Errorf("host %q: unknown field %q", host.Name, key)
 		}
@@ -143,6 +153,7 @@ func FormatSpec(h Host) string {
 		add(keyNotWith, peer)
 	}
 	add(keyReady, h.Ready)
+	add(keyReboot, h.Reboot)
 
 	var buf strings.Builder
 	writer := csv.NewWriter(&buf)

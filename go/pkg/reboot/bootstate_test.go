@@ -52,6 +52,30 @@ func TestParseBootProbe(t *testing.T) {
 			output: "Welcome to the machine\nboot_id=abc-123\n",
 			wantID: "abc-123",
 		},
+		{
+			name:       "linux grep output with both markers",
+			output:     "/proc/sys/kernel/random/boot_id:def-456\n/proc/uptime:3600.55 7120.10\nnow=1792792543\n",
+			wantID:     "def-456",
+			wantUptime: 3600550 * time.Millisecond,
+			wantHas:    true,
+		},
+		{
+			name:       "busybox grep output with uptime only",
+			output:     "/proc/uptime:42.00 80.00\nnow=1792792543\n",
+			wantUptime: 42 * time.Second,
+			wantHas:    true,
+		},
+		{
+			name:       "freebsd kern.boottime and now",
+			output:     "kern.boottime: { sec = 1792788943, usec = 317199 } Fri Oct 23 13:55:43 2026\nnow=1792792543\n",
+			wantUptime: time.Hour,
+			wantHas:    true,
+		},
+		{
+			name:    "freebsd kern.boottime without now yields no uptime",
+			output:  "kern.boottime: { sec = 1792788943, usec = 317199 } Fri Oct 23 13:55:43 2026\n",
+			wantHas: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -140,7 +164,17 @@ func TestVerifyReboot(t *testing.T) {
 			before:     &BootState{BootID: "old", CapturedAt: base},
 			after:      nil,
 			wantStatus: StatusUnknown,
-			wantDetail: "could not be read afterwards",
+			wantDetail: "could not be read after the reboot",
+		},
+		{
+			name:   "unreadable afterwards despite answering drop wait stays unknown",
+			before: &BootState{CapturedAt: base},
+			after:  nil,
+			cycle: Cycle{
+				Host: "web1", Watched: true, DropWaitElapsed: true,
+			},
+			wantStatus: StatusUnknown,
+			wantDetail: "may still be shutting down",
 		},
 		{
 			name:       "unreadable throughout",
@@ -328,7 +362,18 @@ func TestCaptureBootStateWarnsOnEmptyReading(t *testing.T) {
 	if state == nil {
 		t.Fatal("CaptureBootState() = nil, want an empty reading rather than a failure")
 	}
-	if !strings.Contains(out.String(), "cannot be verified") {
-		t.Errorf("output = %q, want a warning that verification is impossible", out.String())
+	if !strings.Contains(out.String(), "observing the power cycle") {
+		t.Errorf("output = %q, want a warning noting cycle-based fallback", out.String())
+	}
+}
+
+func TestBootProbeCommandRunsUnderLocalShell(t *testing.T) {
+	stdout, err := (ExecRunner{}).Run(context.Background(), "", "/bin/sh", "-c", bootProbeCommand)
+	if err != nil {
+		t.Fatalf("running bootProbeCommand locally: %v", err)
+	}
+	state := parseBootProbe(stdout, time.Now())
+	if state.isEmpty() {
+		t.Fatalf("parseBootProbe(%q) returned empty BootState, want local OS boot marker", stdout)
 	}
 }

@@ -36,7 +36,7 @@ func main() {
 			"Usage: %s [--inventory FILE]\n\n"+
 				"Convert an Ansible YAML inventory into reboot-orchestrator host specs,\n"+
 				"one per line on stdout. Reads ip_addr/ansible_host, ansible_user,\n"+
-				"ansible_ssh_common_args, depends_on, runs_on, not_with and ready.\n\n"+
+				"ansible_ssh_common_args, depends_on, runs_on, not_with, ready and reboot.\n\n"+
 				"depends_on names what a host consumes, and the ordering is derived from\n"+
 				"it: a host reboots BEFORE the hosts it depends on, so a provider comes\n"+
 				"last and nothing boots into the outage its restart opens.\n\n"+

@@ -515,3 +515,29 @@ func TestMonitorSaysNothingOfAGuestWhoseHostStayedUp(t *testing.T) {
 		t.Errorf("output = %q, want no warning about the guest of a host that never went down", out.String())
 	}
 }
+
+func TestMonitorCatchesSlowShutdownWhereSSHDiesBeforePing(t *testing.T) {
+	// A firewall or appliance with a long service teardown can stop sshd
+	// before its kernel stops answering ICMP. Checking SSH at the drop
+	// deadline prevents declaring the host settled mid-shutdown.
+	pingOnly := reachability{ping: true, ssh: false}
+	cycle, out := runMonitor(t, "fw1",
+		[]reachability{up, pingOnly, pingOnly, pingOnly, pingOnly, down, pingOnly, up},
+		3*time.Second)
+
+	if !cycle.Complete() {
+		t.Fatalf("Cycle = %+v, want a completed power cycle", cycle)
+	}
+	if !strings.Contains(out, "fw1: [down] stopped accepting SSH") {
+		t.Errorf("output = %q, want slow-shutdown SSH drop reported", out)
+	}
+	if strings.Contains(out, "[warn] answered every probe") {
+		t.Errorf("output = %q, want no false never-dropped warning", out)
+	}
+	if got := strings.Count(out, "fw1: [ping] answers ping again"); got != 1 {
+		t.Errorf("ping return count = %d, want 1 after the actual ICMP drop (output: %q)", got, out)
+	}
+	if !strings.Contains(out, "fw1: [back] is back") {
+		t.Errorf("output = %q, want return confirmed once SSH came back", out)
+	}
+}

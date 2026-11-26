@@ -22,8 +22,10 @@ type Runner interface {
 	Run(ctx context.Context, stdin, name string, args ...string) (string, error)
 	// Start dispatches a command without waiting for it to finish. Commands
 	// that sever their own connection — a reboot — are started this way so a
-	// dropped SSH session cannot stall the run.
-	Start(name string, args ...string) error
+	// dropped SSH session cannot stall the run. The returned channel receives
+	// the command's completion error (if any) and closes once the process exits.
+	// Cancelling ctx terminates the running process.
+	Start(ctx context.Context, name string, args ...string) (<-chan error, error)
 }
 
 // ExecRunner runs commands for real.
@@ -40,34 +42,46 @@ func (ExecRunner) Run(ctx context.Context, stdin, name string, args ...string) (
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return stdout.String(), fmt.Errorf("%s: %w", name, ctx.Err())
-		}
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			return stdout.String(), fmt.Errorf("%s: %w", name, err)
-		}
-		return stdout.String(), fmt.Errorf("%s: %w: %s", name, err, detail)
+		return stdout.String(), formatCommandError(ctx, name, err, stderr.String())
 	}
 	return stdout.String(), nil
 }
 
-// Start dispatches a command and returns as soon as it is running. Output is
-// discarded: these commands sever their own connection by design, so what they
-// print on the way down is noise. A reboot that silently failed to land is
-// caught afterwards by boot state verification, not here.
-func (ExecRunner) Start(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
+// Start dispatches a command and returns as soon as it is running. Stdout is
+// discarded, while stderr is captured so the returned channel can report an
+// unexpected command rejection (such as a sudo or permission error).
+func (ExecRunner) Start(ctx context.Context, name string, args ...string) (<-chan error, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdout = nil
-	cmd.Stderr = nil
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	done := make(chan error, 1)
+	// Reap the child in the background and report non-zero exits. Without
+	// waiting, the orchestrator would accumulate zombie processes and miss
+	// silent remote command failures.
+	go func() {
+		defer close(done)
+		if err := cmd.Wait(); err != nil {
+			done <- formatCommandError(ctx, name, err, stderr.String())
+		}
+	}()
+	return done, nil
+}
+
+// formatCommandError builds an error from a failed command invocation, folding
+// non-empty stderr while preserving the underlying error for errors.As.
+func formatCommandError(ctx context.Context, name string, err error, stderr string) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s: %w", name, ctx.Err())
+	}
+	detail := strings.TrimSpace(stderr)
+	if detail == "" {
 		return fmt.Errorf("%s: %w", name, err)
 	}
-	// Reap the child in the background. Without this the orchestrator, which
-	// outlives every command it starts, would accumulate zombie processes for
-	// the whole run.
-	go func() { _ = cmd.Wait() }()
-	return nil
+	return fmt.Errorf("%s: %w: %s", name, err, detail)
 }
 
 // Clock supplies the passage of time, so tests neither sleep nor depend on the

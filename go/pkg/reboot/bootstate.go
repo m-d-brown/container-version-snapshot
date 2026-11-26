@@ -9,18 +9,21 @@ import (
 	"time"
 )
 
-// bootProbeCommand reads the two independent boot markers the kernel exposes:
+// bootProbeCommand reads the boot markers exposed by Linux and BSD/macOS:
 //
-//   - /proc/sys/kernel/random/boot_id, regenerated on every boot, and so
+//   - /proc/sys/kernel/random/boot_id, regenerated on every Linux boot, and so
 //     authoritative.
-//   - /proc/uptime, the fallback for hosts exposing no boot ID at all —
-//     busybox-based firmware, appliances, network gear.
+//   - /proc/uptime, the Linux/BusyBox fallback for hosts exposing no boot ID.
+//   - sysctl kern.boottime paired with the remote's own epoch clock (date
+//     +now=%s), which computes FreeBSD/macOS uptime without controller clock
+//     skew.
 //
-// Both are emitted as key=value lines and left empty when unreadable, so a host
-// missing one marker still reports the other. The command deliberately contains
-// no single quotes, keeping it readable when echoed back to the operator.
-const bootProbeCommand = `printf "boot_id=%s\n" "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; ` +
-	`printf "uptime=%s\n" "$(cut -d" " -f1 /proc/uptime 2>/dev/null)"`
+// Wrapping in sh -c "..." ensures POSIX shell execution even when the remote
+// login shell is csh/tcsh (common on FreeBSD), while avoiding single quotes,
+// $, backticks, and ! so both csh double-quoting and echoed shell formatting
+// stay clean. Passing two paths to grep ^ forces filename prefixes across
+// GNU/BSD/BusyBox grep even when only one file exists.
+const bootProbeCommand = `sh -c "grep ^ /proc/sys/kernel/random/boot_id /proc/uptime 2>/dev/null; sysctl kern.boottime 2>/dev/null; date +now=%s 2>/dev/null; true"`
 
 // uptimeTolerance absorbs clock skew and the gap between issuing a probe and
 // the host answering it when comparing uptime against elapsed wall time.
@@ -80,31 +83,89 @@ type RebootVerification struct {
 	Detail string
 }
 
-// parseBootProbe parses the key=value output of bootProbeCommand.
+// parseBootProbe parses the output of bootProbeCommand (both grep-prefixed
+// /proc files, FreeBSD/macOS kern.boottime + now, and legacy key=value lines).
 func parseBootProbe(output string, capturedAt time.Time) BootState {
 	state := BootState{CapturedAt: capturedAt}
-	for _, line := range strings.Split(output, "\n") {
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
+	var bootSec, nowSec int64
+	var hasBootSec, hasNowSec bool
+
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
 			continue
 		}
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		switch strings.TrimSpace(key) {
-		case "boot_id":
-			state.BootID = value
-		case "uptime":
-			seconds, err := strconv.ParseFloat(value, 64)
-			if err != nil {
+		switch {
+		case strings.HasPrefix(line, "/proc/sys/kernel/random/boot_id:"):
+			if val := strings.TrimSpace(strings.TrimPrefix(line, "/proc/sys/kernel/random/boot_id:")); val != "" {
+				state.BootID = val
+			}
+		case strings.HasPrefix(line, "/proc/uptime:"):
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "/proc/uptime:"))
+			if fields := strings.Fields(rest); len(fields) > 0 {
+				if seconds, err := strconv.ParseFloat(fields[0], 64); err == nil {
+					state.Uptime = time.Duration(seconds * float64(time.Second))
+					state.HasUptime = true
+				}
+			}
+		case strings.HasPrefix(line, "kern.boottime:") || strings.HasPrefix(line, "kern.boottime="):
+			if sec, ok := parseBootTimeSec(line); ok {
+				bootSec, hasBootSec = sec, true
+			}
+		default:
+			key, value, ok := strings.Cut(line, "=")
+			if !ok {
 				continue
 			}
-			state.Uptime = time.Duration(seconds * float64(time.Second))
-			state.HasUptime = true
+			value = strings.TrimSpace(value)
+			if value == "" {
+				continue
+			}
+			switch strings.TrimSpace(key) {
+			case "boot_id":
+				state.BootID = value
+			case "uptime":
+				seconds, err := strconv.ParseFloat(value, 64)
+				if err != nil {
+					continue
+				}
+				state.Uptime = time.Duration(seconds * float64(time.Second))
+				state.HasUptime = true
+			case "now":
+				if sec, err := strconv.ParseInt(value, 10, 64); err == nil {
+					nowSec, hasNowSec = sec, true
+				}
+			}
 		}
 	}
+
+	if !state.HasUptime && hasBootSec && hasNowSec && bootSec > 0 && nowSec >= bootSec {
+		state.Uptime = time.Duration(nowSec-bootSec) * time.Second
+		state.HasUptime = true
+	}
 	return state
+}
+
+// parseBootTimeSec extracts the integer epoch second from sysctl kern.boottime
+// output such as "kern.boottime: { sec = 1792788943, usec = 317199 } ...".
+func parseBootTimeSec(line string) (int64, bool) {
+	_, afterSec, ok := strings.Cut(line, "sec")
+	if !ok {
+		return 0, false
+	}
+	_, afterEq, ok := strings.Cut(afterSec, "=")
+	if !ok {
+		return 0, false
+	}
+	field := strings.TrimSpace(afterEq)
+	if end := strings.IndexAny(field, ",} \t"); end >= 0 {
+		field = field[:end]
+	}
+	sec, err := strconv.ParseInt(field, 10, 64)
+	if err != nil || sec <= 0 {
+		return 0, false
+	}
+	return sec, true
 }
 
 // CaptureBootState reads a host's boot identity over SSH.
@@ -137,8 +198,8 @@ func CaptureBootState(
 
 	state := parseBootProbe(stdout, clock.Now())
 	if state.isEmpty() {
-		reportHost(out, host.Name, "WARNING: exposed neither /proc/sys/kernel/random/boot_id "+
-			"nor /proc/uptime; its reboot cannot be verified.")
+		reportHost(out, host.Name, "WARNING: exposed no boot_id or uptime marker; "+
+			"verification will rely on observing the power cycle.")
 	}
 	return &state
 }
@@ -162,6 +223,14 @@ func VerifyReboot(host string, before, after *BootState, cycle Cycle) RebootVeri
 			"%s, but it was seen to go down at %s and come back %s later",
 			verdict.Detail, stamp(cycle.DownAt), formatUptime(cycle.DownFor()))}
 	case cycle.StayedUp():
+		// A host that was reachable over SSH before the reboot and could not
+		// be reached over SSH afterwards clearly changed state (for instance,
+		// starting a slow shutdown just after DropWait elapsed); do not mark
+		// it as definitively unrebooted.
+		if before != nil && after == nil {
+			return RebootVerification{host, StatusUnknown,
+				"boot state could not be read after the reboot, though it answered every probe during the drop wait; it may still be shutting down"}
+		}
 		return RebootVerification{host, StatusNotRebooted, fmt.Sprintf(
 			"%s, and it answered every probe throughout; it never went down", verdict.Detail)}
 	}
@@ -183,7 +252,7 @@ func verifyByMarkers(host string, before, after *BootState) RebootVerification {
 			"no baseline boot state was recorded before the reboot"}
 	case after == nil:
 		return RebootVerification{host, StatusUnknown,
-			"host answered ping but its boot state could not be read afterwards"}
+			"boot state could not be read after the reboot"}
 	}
 
 	if before.BootID != "" && after.BootID != "" {

@@ -227,7 +227,7 @@ func (o *Orchestrator) Run(ctx context.Context, plan Plan) (Result, error) {
 		monitor := StartMonitor(ctx, o.writer(), o.Runner, o.Clock, o.watchlist(plan, tierNames),
 			o.Config.sampleInterval(), o.Config.PingTimeout, o.Config.ProbeTimeout, o.Config.DropWait)
 
-		RebootHosts(o.writer(), o.Runner, tierHosts)
+		stopReboots := RebootHosts(ctx, o.writer(), o.Runner, tierHosts)
 
 		// Only now can a host still answering mean anything: every command that
 		// should take one down is away.
@@ -235,6 +235,7 @@ func (o *Orchestrator) Run(ctx context.Context, plan Plan) (Result, error) {
 
 		waitErr := monitor.WaitForReturn(ctx)
 		monitor.Stop()
+		stopReboots()
 		cycles := monitor.Cycles()
 		if waitErr != nil {
 			return result, waitErr

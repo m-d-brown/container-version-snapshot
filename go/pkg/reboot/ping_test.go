@@ -10,21 +10,29 @@ import (
 func TestPingArgs(t *testing.T) {
 	tests := []struct {
 		name    string
+		goos    string
 		timeout time.Duration
 		want    string
 	}{
-		{"whole seconds", 3 * time.Second, "-c 1 -W 3 10.0.0.4"},
-		// -W takes whole seconds and rejects zero, so anything under a second
-		// rounds up rather than silently becoming "no timeout".
-		{"sub-second rounds up", 200 * time.Millisecond, "-c 1 -W 1 10.0.0.4"},
-		{"zero becomes one", 0, "-c 1 -W 1 10.0.0.4"},
-		{"fractional rounds up", 1500 * time.Millisecond, "-c 1 -W 2 10.0.0.4"},
+		{"linux whole seconds", "linux", 3 * time.Second, "-c 1 -W 3 10.0.0.4"},
+		// iputils -W takes whole seconds and rejects zero, so anything under a
+		// second rounds up rather than silently becoming "no timeout".
+		{"linux sub-second rounds up", "linux", 200 * time.Millisecond, "-c 1 -W 1 10.0.0.4"},
+		{"linux zero becomes one", "linux", 0, "-c 1 -W 1 10.0.0.4"},
+		{"linux fractional rounds up", "linux", 1500 * time.Millisecond, "-c 1 -W 2 10.0.0.4"},
+		// BSD and macOS ping take -W in milliseconds.
+		{"darwin whole seconds", "darwin", 3 * time.Second, "-c 1 -W 3000 10.0.0.4"},
+		{"darwin sub-second", "darwin", 200 * time.Millisecond, "-c 1 -W 200 10.0.0.4"},
+		{"darwin zero becomes one", "darwin", 0, "-c 1 -W 1 10.0.0.4"},
+		{"freebsd whole seconds", "freebsd", time.Second, "-c 1 -W 1000 10.0.0.4"},
+		{"freebsd sub-second", "freebsd", 200 * time.Millisecond, "-c 1 -W 200 10.0.0.4"},
+		{"freebsd zero becomes one", "freebsd", 0, "-c 1 -W 1 10.0.0.4"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := strings.Join(pingArgs("10.0.0.4", tt.timeout), " ")
+			got := strings.Join(pingArgsForOS(tt.goos, "10.0.0.4", tt.timeout), " ")
 			if got != tt.want {
-				t.Errorf("pingArgs() = %q, want %q", got, tt.want)
+				t.Errorf("pingArgsForOS(%q) = %q, want %q", tt.goos, got, tt.want)
 			}
 		})
 	}

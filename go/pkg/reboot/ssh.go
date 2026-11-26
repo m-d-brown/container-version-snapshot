@@ -1,8 +1,12 @@
 package reboot
 
 import (
+	"context"
+	"errors"
 	"io"
+	"os/exec"
 	"strings"
+	"sync"
 )
 
 // baseSSHArgs are applied to every connection. BatchMode keeps a host that
@@ -33,22 +37,55 @@ func sshDestination(h Host) string {
 //
 // The commands are dispatched rather than awaited because rebooting severs the
 // SSH connection as a matter of course: waiting would mean waiting for a
-// failure that means nothing. Whether the reboot actually landed is settled
-// afterwards by comparing boot state, not by any status returned here.
-func RebootHosts(out io.Writer, runner Runner, hosts []Host) {
+// failure that means nothing. Background watchers still collect non-disconnect
+// command errors (such as sudo or permission rejections) so silent failures are
+// visible immediately rather than only after the drop wait expires. Callers
+// must invoke the returned cleanup function once the tier's monitoring phase
+// completes.
+func RebootHosts(ctx context.Context, out io.Writer, runner Runner, hosts []Host) func() {
 	if len(hosts) == 0 {
-		return
+		return func() {}
 	}
+	if _, ok := out.(*syncWriter); !ok {
+		out = &syncWriter{w: out}
+	}
+
+	rebootCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+
 	report(out, "Issuing reboot command to: %s\n", joinNames(hosts))
 	for _, host := range hosts {
-		// Falling back to an unprivileged reboot covers hosts where the login
-		// user is already root and sudo is not installed at all.
-		args := sshCommand(host, "sudo reboot || reboot")
+		args := sshCommand(host, host.RebootCommand())
 		reportHost(out, host.Name, "$ %s", FormatCommand("ssh", args...))
-		if err := runner.Start("ssh", args...); err != nil {
+		done, err := runner.Start(rebootCtx, "ssh", args...)
+		if err != nil {
 			reportHost(out, host.Name, "WARNING: failed to issue the reboot: %v", err)
+			continue
 		}
+		wg.Add(1)
+		go func(h Host, ch <-chan error) {
+			defer wg.Done()
+			err, ok := <-ch
+			if !ok || err == nil || isSSHConnectionClosed(err) {
+				return
+			}
+			if rebootCtx.Err() != nil && errors.Is(err, rebootCtx.Err()) {
+				return
+			}
+			report(out, "%s", hostLine(h.Name, "[warn] reboot command failed: %v", err))
+		}(host, done)
 	}
+	return func() {
+		cancel()
+		wg.Wait()
+	}
+}
+
+// isSSHConnectionClosed reports whether err is OpenSSH's exit status 255,
+// which is expected when a rebooting host tears down sshd mid-session.
+func isSSHConnectionClosed(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == 255
 }
 
 // joinNames renders host names as a comma-separated list.

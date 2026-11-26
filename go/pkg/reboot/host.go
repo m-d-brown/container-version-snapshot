@@ -84,7 +84,16 @@ type Host struct {
 	// answering queries are not the same moment, and everything ordered After
 	// this host is waiting for the second one.
 	Ready string
+	// Reboot overrides the remote command used to restart this host. Empty
+	// falls back to defaultRebootCommand, letting appliances or hosts using
+	// doas or custom shutdown scripts declare their exact command explicitly.
+	Reboot string
 }
+
+// defaultRebootCommand is run over SSH when a host does not override Reboot.
+// Falling back to an unprivileged reboot covers hosts where the login user is
+// already root and sudo is not installed at all.
+const defaultRebootCommand = "sudo reboot || reboot"
 
 // Target returns the address to connect to, falling back to the host name.
 func (h Host) Target() string {
@@ -104,6 +113,14 @@ func (h Host) ReadyCommand() string {
 		return h.Ready
 	}
 	return "true"
+}
+
+// RebootCommand returns the command that restarts this host over SSH.
+func (h Host) RebootCommand() string {
+	if h.Reboot != "" {
+		return h.Reboot
+	}
+	return defaultRebootCommand
 }
 
 // predecessors returns every host that must be rebooted and back before this
@@ -240,6 +257,9 @@ func Merge(base, overlay Host) Host {
 	}
 	if overlay.Ready != "" {
 		merged.Ready = overlay.Ready
+	}
+	if overlay.Reboot != "" {
+		merged.Reboot = overlay.Reboot
 	}
 	return merged
 }

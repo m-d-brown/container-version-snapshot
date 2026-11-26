@@ -228,6 +228,7 @@ all:
       ip_addr: 10.0.0.21
       ansible_ssh_common_args: -o StrictHostKeyChecking=no
       depends_on: [hv1]
+      reboot: sudo /usr/local/etc/rc.reboot
 `
 	hosts, err := Parse([]byte(inventory))
 	if err != nil {
@@ -285,6 +286,7 @@ all:
       ip_addr: 10.0.0.41
       not_with: [dns2]
       ready: systemctl is-active named
+      reboot: sudo /usr/local/etc/rc.reboot
     dns2:
       ip_addr: 10.0.0.42
     web1:
@@ -328,6 +330,9 @@ all:
 	}
 	if got, want := byName["dns1"].Ready, "systemctl is-active named"; got != want {
 		t.Errorf("dns1 Ready = %q, want %q", got, want)
+	}
+	if got, want := byName["dns1"].Reboot, "sudo /usr/local/etc/rc.reboot"; got != want {
+		t.Errorf("dns1 Reboot = %q, want %q", got, want)
 	}
 }
 

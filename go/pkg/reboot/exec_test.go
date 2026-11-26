@@ -2,6 +2,7 @@ package reboot
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -146,17 +147,39 @@ func TestExecRunnerRunRespectsContext(t *testing.T) {
 func TestExecRunnerStartDoesNotWait(t *testing.T) {
 	// Reboot commands are dispatched precisely so a severed connection cannot
 	// stall the run, so Start must return before the command finishes.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	start := time.Now()
-	if err := (ExecRunner{}).Start("sleep", "3"); err != nil {
+	done, err := (ExecRunner{}).Start(ctx, "sleep", "3")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Errorf("Start() took %v, want it to return immediately", elapsed)
 	}
+	cancel()
+	if waitErr := <-done; !errors.Is(waitErr, context.Canceled) {
+		t.Errorf("Start() after cancel = %v, want context.Canceled", waitErr)
+	}
+}
+
+func TestExecRunnerStartReportsRemoteFailure(t *testing.T) {
+	done, err := (ExecRunner{}).Start(context.Background(), "/bin/sh", "-c", "echo denied >&2; exit 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitErr := <-done
+	if waitErr == nil {
+		t.Fatal("Start() channel returned nil, want non-zero exit error")
+	}
+	if !strings.Contains(waitErr.Error(), "denied") {
+		t.Errorf("error = %q, want stderr folded in", waitErr)
+	}
 }
 
 func TestExecRunnerStartReportsMissingBinary(t *testing.T) {
-	err := ExecRunner{}.Start("definitely-not-a-real-binary-42")
+	_, err := ExecRunner{}.Start(context.Background(), "definitely-not-a-real-binary-42")
 	if err == nil {
 		t.Fatal("Start() succeeded, want an error for a missing binary")
 	}

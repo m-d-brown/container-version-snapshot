@@ -129,6 +129,10 @@ type watch struct {
 	// notReady records that this host's readiness command has been reported as
 	// failing, which is likewise said once rather than every sample.
 	notReady bool
+	// deadlineSSHChecked records that once dropWait elapsed, a target still
+	// answering ping had its SSH liveness checked to catch slow shutdowns
+	// where sshd stops before ICMP does.
+	deadlineSSHChecked bool
 	// downAt is when the host was first seen to be gone.
 	downAt time.Time
 	// backAt is when SSH first answered again.
@@ -386,11 +390,34 @@ func (m *Monitor) pending() []*watch {
 // any lines the sweep should print.
 func (m *Monitor) probe(ctx context.Context, w *watch, at time.Time) []string {
 	m.mu.Lock()
-	host, dropped, pingBack := w.host, w.dropped, w.pingBack
+	host, role, dropped, pingBack := w.host, w.role, w.dropped, w.pingBack
 	m.mu.Unlock()
 
 	if !dropped {
 		if PingHost(ctx, m.runner, host, m.pingTimeout) {
+			m.mu.Lock()
+			checkSSH := role == roleTarget && m.dropWaitElapsed(at) && !w.deadlineSSHChecked
+			m.mu.Unlock()
+			if checkSSH {
+				// A host with a long teardown (firewalls, ZFS exports) can stop
+				// sshd while the kernel still answers ICMP. Checking SSH once
+				// at the drop deadline prevents settling mid-shutdown.
+				err := m.checkReady(ctx, host)
+				m.mu.Lock()
+				w.deadlineSSHChecked = true
+				if err != nil {
+					// pingBack starts true because ICMP is still answering on the
+					// way down; wait until ping actually drops before announcing
+					// its return.
+					w.up, w.dropped, w.pingBack, w.downAt = false, true, true, at
+					m.mu.Unlock()
+					return []string{hostLine(host.Name,
+						"[down] stopped accepting SSH at %s (still answering ping)", stamp(at))}
+				}
+				w.up = true
+				m.mu.Unlock()
+				return nil
+			}
 			m.mu.Lock()
 			w.up = true
 			m.mu.Unlock()
@@ -406,6 +433,9 @@ func (m *Monitor) probe(ctx context.Context, w *watch, at time.Time) []string {
 	}
 
 	if !PingHost(ctx, m.runner, host, m.pingTimeout) {
+		m.mu.Lock()
+		w.pingBack = false
+		m.mu.Unlock()
 		return nil
 	}
 
@@ -513,6 +543,9 @@ func (m *Monitor) warnNeverDropped(at time.Time) []string {
 		}
 		switch w.role {
 		case roleTarget:
+			if !w.deadlineSSHChecked {
+				continue
+			}
 			w.warned = true
 			lines = append(lines,
 				hostLine(name, "[warn] answered every probe; it never left the network"))
@@ -544,6 +577,9 @@ func (m *Monitor) allSettled(at time.Time) bool {
 			continue
 		}
 		if w.dropped || !w.up || !m.dropWaitElapsed(at) {
+			return false
+		}
+		if w.role == roleTarget && !w.deadlineSSHChecked {
 			return false
 		}
 	}

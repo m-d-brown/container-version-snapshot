@@ -24,8 +24,8 @@ func TestParseArgsDefaults(t *testing.T) {
 	if opts.config.SampleInterval != time.Second {
 		t.Errorf("SampleInterval = %v, want 1s", opts.config.SampleInterval)
 	}
-	if opts.config.DropWait != 15*time.Second {
-		t.Errorf("DropWait = %v, want 15s", opts.config.DropWait)
+	if opts.config.DropWait != time.Minute {
+		t.Errorf("DropWait = %v, want 1m", opts.config.DropWait)
 	}
 	if opts.config.PingTimeout != time.Second {
 		t.Errorf("PingTimeout = %v, want 1s", opts.config.PingTimeout)

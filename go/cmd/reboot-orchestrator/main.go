@@ -169,7 +169,7 @@ func parseArgs(args []string) (options, []string, error) {
 		"do not read boot_id/uptime over SSH to confirm hosts actually rebooted")
 	fs.DurationVar(&opts.config.PingTimeout, "ping-timeout", time.Second,
 		"timeout for a single ping query")
-	fs.DurationVar(&opts.config.DropWait, "drop-wait", 15*time.Second,
+	fs.DurationVar(&opts.config.DropWait, "drop-wait", time.Minute,
 		"how long to wait for a host to drop off the network before giving up on seeing it")
 	fs.DurationVar(&opts.config.SampleInterval, "sample-interval", time.Second,
 		"how often to probe each host while it reboots")
@@ -194,7 +194,9 @@ func parseArgs(args []string) (options, []string, error) {
 				"  not-with   never reboot this host in the same tier as the named one.\n"+
 				"             Symmetric, and orders nothing; repeatable\n"+
 				"  ready      the command proving this host is back, run on it over ssh\n"+
-				"             (default: true, meaning a completed login)\n\n"+
+				"             (default: true, meaning a completed login)\n"+
+				"  reboot     the command executed over ssh to restart this host\n"+
+				"             (default: sudo reboot || reboot)\n\n"+
 				"Specs also arrive on stdin, one per line, which is how a topology kept in\n"+
 				"an Ansible inventory reaches this tool:\n\n"+
 				"  ansible-inventory-reboot-hosts -i inventory.yml | %s vm-a vm-b\n\n"+

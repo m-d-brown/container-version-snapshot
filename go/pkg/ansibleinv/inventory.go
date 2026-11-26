@@ -53,6 +53,8 @@ type hostVars struct {
 	NotWith []string `yaml:"not_with"`
 	// Ready is the command that proves this host is serving again.
 	Ready scalar `yaml:"ready"`
+	// Reboot overrides the remote command used to restart this host.
+	Reboot scalar `yaml:"reboot"`
 }
 
 // scalar is a YAML scalar read as text whatever its type. An inventory writes
@@ -217,6 +219,7 @@ func hostFromVars(name string, vars hostVars) (reboot.Host, error) {
 		RunsOn:  string(vars.RunsOn),
 		NotWith: vars.NotWith,
 		Ready:   string(vars.Ready),
+		Reboot:  string(vars.Reboot),
 	}
 
 	if args := string(vars.SSHCommonArgs); args != "" {

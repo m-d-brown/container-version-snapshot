@@ -163,6 +163,13 @@ func TestMergeRelationsReplaceIndependently(t *testing.T) {
 			want: Host{Name: "vm-a", Addr: "10.0.0.21", After: []string{"dns1"},
 				RunsOn: "hv1", NotWith: []string{"vm-b"}, Ready: "true"},
 		},
+		{
+			name:    "a reboot command overrides on its own",
+			overlay: Host{Name: "vm-a", Reboot: "sudo /usr/local/etc/rc.reboot"},
+			want: Host{Name: "vm-a", Addr: "10.0.0.21", After: []string{"dns1"},
+				RunsOn: "hv1", NotWith: []string{"vm-b"}, Ready: "systemctl is-system-running",
+				Reboot: "sudo /usr/local/etc/rc.reboot"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -232,6 +239,16 @@ func TestHostReadyCommand(t *testing.T) {
 	declared := Host{Name: "dns1", Ready: "dig +short @127.0.0.1 example.internal"}
 	if got := declared.ReadyCommand(); got != declared.Ready {
 		t.Errorf("ReadyCommand() = %q, want the declared command %q", got, declared.Ready)
+	}
+}
+
+func TestHostRebootCommand(t *testing.T) {
+	if got := (Host{Name: "web"}).RebootCommand(); got != defaultRebootCommand {
+		t.Errorf("RebootCommand() = %q, want %q", got, defaultRebootCommand)
+	}
+	declared := Host{Name: "fw1", Reboot: "sudo /usr/local/etc/rc.reboot"}
+	if got := declared.RebootCommand(); got != declared.Reboot {
+		t.Errorf("RebootCommand() = %q, want the declared command %q", got, declared.Reboot)
 	}
 }
 

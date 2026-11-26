@@ -2,6 +2,8 @@ package reboot
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -52,7 +54,8 @@ func TestRebootHosts(t *testing.T) {
 	var out bytes.Buffer
 
 	hosts := []Host{{Name: "web1", Addr: "10.0.0.4"}, {Name: "web2", Addr: "10.0.0.5"}}
-	RebootHosts(&out, runner, hosts)
+	stop := RebootHosts(context.Background(), &out, runner, hosts)
+	stop()
 
 	if len(runner.calls) != 2 {
 		t.Fatalf("issued %d commands, want 2", len(runner.calls))
@@ -76,10 +79,24 @@ func TestRebootHosts(t *testing.T) {
 	}
 }
 
+func TestRebootHostsCustomCommand(t *testing.T) {
+	runner := &fakeRunner{}
+	var out bytes.Buffer
+
+	hosts := []Host{{Name: "fw1", Addr: "10.0.0.1", Reboot: "sudo /usr/local/etc/rc.reboot"}}
+	stop := RebootHosts(context.Background(), &out, runner, hosts)
+	stop()
+
+	if len(runner.calls) != 1 || runner.calls[0].remote() != "sudo /usr/local/etc/rc.reboot" {
+		t.Errorf("calls = %+v, want custom reboot command", runner.calls)
+	}
+}
+
 func TestRebootHostsEmpty(t *testing.T) {
 	runner := &fakeRunner{}
 	var out bytes.Buffer
-	RebootHosts(&out, runner, nil)
+	stop := RebootHosts(context.Background(), &out, runner, nil)
+	stop()
 
 	if len(runner.calls) != 0 {
 		t.Errorf("issued %d commands for an empty tier, want none", len(runner.calls))
@@ -93,9 +110,50 @@ func TestRebootHostsReportsDispatchFailure(t *testing.T) {
 	runner := &fakeRunner{startErr: errSSHFailed}
 	var out bytes.Buffer
 
-	RebootHosts(&out, runner, []Host{{Name: "web1"}})
+	stop := RebootHosts(context.Background(), &out, runner, []Host{{Name: "web1"}})
+	stop()
 
 	if !strings.Contains(out.String(), "WARNING") || !strings.Contains(out.String(), "web1") {
 		t.Errorf("output = %q, want a warning naming the host", out.String())
 	}
+}
+
+func TestRebootHostsReportsAsyncRemoteFailure(t *testing.T) {
+	// A non-255 exit status (such as sudo refusing without a password) means the
+	// remote rejected the reboot rather than severing the TCP connection.
+	runner := &fakeRunner{startWaitErr: exitStatusError(t, 1, "sudo: a password is required")}
+	var out bytes.Buffer
+
+	stop := RebootHosts(context.Background(), &out, runner, []Host{{Name: "fw1"}})
+	stop()
+
+	if !strings.Contains(out.String(), "fw1: [warn] reboot command failed:") {
+		t.Errorf("output = %q, want async reboot failure warning", out.String())
+	}
+	if !strings.Contains(out.String(), "sudo: a password is required") {
+		t.Errorf("output = %q, want stderr detail surfaced", out.String())
+	}
+}
+
+func TestRebootHostsIgnoresSSHDisconnectStatus255(t *testing.T) {
+	// OpenSSH exits 255 when reboot severs the connection, which is expected.
+	runner := &fakeRunner{startWaitErr: exitStatusError(t, 255, "Connection closed by remote host")}
+	var out bytes.Buffer
+
+	stop := RebootHosts(context.Background(), &out, runner, []Host{{Name: "fw1"}})
+	stop()
+
+	if strings.Contains(out.String(), "reboot command failed") {
+		t.Errorf("output = %q, want exit status 255 ignored as normal disconnect", out.String())
+	}
+}
+
+func exitStatusError(t *testing.T, code int, stderr string) error {
+	t.Helper()
+	cmd := fmt.Sprintf("printf '%%s\\n' %q >&2; exit %d", stderr, code)
+	_, err := (ExecRunner{}).Run(context.Background(), "", "/bin/sh", "-c", cmd)
+	if err == nil {
+		t.Fatalf("expected non-zero exit for code %d", code)
+	}
+	return err
 }
